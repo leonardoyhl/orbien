@@ -20,10 +20,16 @@ CLIENT_SERVER="${ORBIEN_SERVER_ADDR:-127.0.0.1:9527}"
 CLIENT_TOKEN="${ORBIEN_CLIENT_TOKEN:-}"
 SERVER_LISTEN="${ORBIEN_SERVER_LISTEN:-0.0.0.0:9527}"
 SERVER_TOKEN="${ORBIEN_SERVER_TOKEN:-}"
-DASHBOARD_ADDR="${ORBIEN_DASHBOARD_ADDR:-127.0.0.1}"
-DASHBOARD_PORT="${ORBIEN_DASHBOARD_PORT:-8020}"
-DASHBOARD_USER="${ORBIEN_DASHBOARD_USER:-admin}"
+DASHBOARD_ENABLED="${ORBIEN_DASHBOARD_ENABLED:-0}"
+DASHBOARD_ADDR="${ORBIEN_DASHBOARD_ADDR:-}"
+DASHBOARD_PORT="${ORBIEN_DASHBOARD_PORT:-}"
+DASHBOARD_USER="${ORBIEN_DASHBOARD_USER:-}"
 DASHBOARD_PASSWORD="${ORBIEN_DASHBOARD_PASSWORD:-}"
+
+# Any dashboard setting implies the dashboard is enabled.
+if [ -n "$DASHBOARD_ADDR$DASHBOARD_PORT$DASHBOARD_USER$DASHBOARD_PASSWORD" ]; then
+  DASHBOARD_ENABLED=1
+fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/orbien.XXXXXX")"
 cleanup() { rm -rf "$TMP_DIR"; }
@@ -63,14 +69,16 @@ Client options:
 Server options:
   --listen <addr>            Server listen address (default: 0.0.0.0:9527)
   --token <token>            Client auth token (randomly generated for a new config)
-  --dashboard-addr <addr>    Dashboard listen address (default: 127.0.0.1)
+  --dashboard-addr <addr>    Enable the dashboard and set its listen address (default: 127.0.0.1)
   --dashboard-port <port>    Dashboard port (default: 8020)
   --dashboard-user <user>    Dashboard username (default: admin)
-  --dashboard-password <pw>  Dashboard password (randomly generated for a new config)
+  --dashboard-password <pwd> Dashboard password (randomly generated when not provided)
+                             Any --dashboard-* option enables the dashboard
 
 Environment:
   ORBIEN_START_TIMEOUT      Seconds to wait for the service to start (default: 15)
   ORBIEN_LIBC               Linux libc override: gnu or musl
+  ORBIEN_DASHBOARD_ENABLED=1 Enable the server dashboard
   ORBIEN_DRY_RUN=1          Validate the workflow without writing system files
   GITHUB_TOKEN              GitHub API token used when rate limited
   ORBIEN_SELF_TEST=1        Run built-in unit checks and exit
@@ -184,24 +192,28 @@ parse_args() {
         [ "$#" -ge 2 ] || die "--dashboard-addr requires a value"
         [ "$ROLE" = server ] || die "--dashboard-addr is only valid for the server"
         DASHBOARD_ADDR="$2"
+        DASHBOARD_ENABLED=1
         shift 2
         ;;
       --dashboard-port)
         [ "$#" -ge 2 ] || die "--dashboard-port requires a value"
         [ "$ROLE" = server ] || die "--dashboard-port is only valid for the server"
         DASHBOARD_PORT="$2"
+        DASHBOARD_ENABLED=1
         shift 2
         ;;
       --dashboard-user)
         [ "$#" -ge 2 ] || die "--dashboard-user requires a value"
         [ "$ROLE" = server ] || die "--dashboard-user is only valid for the server"
         DASHBOARD_USER="$2"
+        DASHBOARD_ENABLED=1
         shift 2
         ;;
       --dashboard-password)
         [ "$#" -ge 2 ] || die "--dashboard-password requires a value"
         [ "$ROLE" = server ] || die "--dashboard-password is only valid for the server"
         DASHBOARD_PASSWORD="$2"
+        DASHBOARD_ENABLED=1
         shift 2
         ;;
       -h|--help)
@@ -229,9 +241,11 @@ validate_inputs() {
   case "$PREFIX" in
     *[!A-Za-z0-9._/-]*) die "--dir may only contain letters, digits, dot, underscore, slash, and hyphen" ;;
   esac
-  case "$DASHBOARD_PORT" in
-    ''|*[!0-9]*) die "--dashboard-port must be numeric" ;;
-  esac
+  if [ -n "$DASHBOARD_PORT" ]; then
+    case "$DASHBOARD_PORT" in
+      *[!0-9]*) die "--dashboard-port must be numeric" ;;
+    esac
+  fi
   if [ -n "$PACKAGE" ]; then
     case "$PACKAGE" in
       /*) ;;
@@ -667,26 +681,39 @@ EOF
 }
 
 write_server_config() {
-  local token password
+  local token password dash_addr dash_port dash_user
   if [ -f "$CONFIG_PATH" ] && [ "$FORCE_CONFIG" -ne 1 ]; then
     info "Keeping existing config $CONFIG_PATH"
     return 0
   fi
   token="$SERVER_TOKEN"
-  password="$DASHBOARD_PASSWORD"
   [ -n "$token" ] || token="$(random_hex 32)"
-  [ -n "$password" ] || password="$(random_hex 16)"
+  if [ "$DASHBOARD_ENABLED" -eq 1 ]; then
+    dash_addr="${DASHBOARD_ADDR:-127.0.0.1}"
+    dash_port="${DASHBOARD_PORT:-8020}"
+    dash_user="${DASHBOARD_USER:-admin}"
+    password="$DASHBOARD_PASSWORD"
+    [ -n "$password" ] || password="$(random_hex 16)"
+  fi
   {
     printf 'listen = "%s"\n\n' "$(toml_escape "$SERVER_LISTEN")"
     printf '# httpGwPort = 80\n'
     printf '# httpsGwPort = 443\n'
     printf '# rootDomain = "example.com"\n\n'
     printf 'auth.token = "%s"\n\n' "$(toml_escape "$token")"
-    printf '[dashboard]\n'
-    printf 'addr = "%s"\n' "$(toml_escape "$DASHBOARD_ADDR")"
-    printf 'port = %s\n' "$DASHBOARD_PORT"
-    printf 'user = "%s"\n' "$(toml_escape "$DASHBOARD_USER")"
-    printf 'password = "%s"\n' "$(toml_escape "$password")"
+    if [ "$DASHBOARD_ENABLED" -eq 1 ]; then
+      printf '[dashboard]\n'
+      printf 'addr = "%s"\n' "$(toml_escape "$dash_addr")"
+      printf 'port = %s\n' "$dash_port"
+      printf 'user = "%s"\n' "$(toml_escape "$dash_user")"
+      printf 'password = "%s"\n' "$(toml_escape "$password")"
+    else
+      printf '# [dashboard]\n'
+      printf '# addr = "127.0.0.1"\n'
+      printf '# port = 8020\n'
+      printf '# user = "admin"\n'
+      printf '# password = "CHANGE_ME"\n'
+    fi
   } > "$CONFIG_PATH.tmp"
   if [ "${ORBIEN_DRY_RUN:-0}" = 1 ]; then
     chmod 0640 "$CONFIG_PATH.tmp"
@@ -697,8 +724,12 @@ write_server_config() {
   fi
   info "Generated server config $CONFIG_PATH"
   info "Server auth token: $token"
-  info "Dashboard username: $DASHBOARD_USER"
-  info "Dashboard password: $password"
+  if [ "$DASHBOARD_ENABLED" -eq 1 ]; then
+    info "Dashboard username: $dash_user"
+    info "Dashboard password: $password"
+  else
+    info "Dashboard disabled (pass --dashboard-port or another --dashboard-* option to enable)"
+  fi
   warn "Store these credentials securely; config permissions are root:${FILE_GROUP} 0640"
 }
 
