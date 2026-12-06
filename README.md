@@ -99,6 +99,24 @@ If you prefer not to use the CLI, try the [Orbien-Desktop](https://github.com/or
 
 ![desktop_en.gif](doc/img/desktop_en.gif)
 
+### Quick install script (optional)
+
+The manual steps above are the primary, fully supported way to install and run Orbien. For convenience on Linux (systemd) and macOS (launchd), the repository also ships an optional helper script, `orbien.sh`. It downloads the matching release asset, verifies the SHA256 digest, installs the binary and config, and registers the service. It is only a shortcut and does not replace the manual installation.
+
+```shell
+# Install the server
+sudo ./orbien.sh server install
+
+# Install the client and point it at your server
+sudo ./orbien.sh client install --server your-server:9527 --token '<token>'
+
+# Update an existing installation to the latest release
+sudo ./orbien.sh server update
+sudo ./orbien.sh client update
+```
+
+Run `./orbien.sh --help` for all options (custom install directory, offline package, version pinning, and more).
+
 ## Benchmark
 
 
