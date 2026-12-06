@@ -99,18 +99,23 @@ remotePort = 9000
 
 ![desktop_zh.gif](doc/img/desktop_zh.gif)
 
-### 快捷安装脚本（可选）
+### 快捷安装（当前仅支持 Linux 和 macOS）
 
-上面的手动步骤适用于任何环境，是主要的安装方式。为方便在 Linux（systemd）和 macOS（launchd）上部署，仓库另外提供了一个可选脚本 `orbien.sh`：它会自动下载对应平台的发布包、校验 SHA256、写入二进制与配置并注册服务。它只是快捷方式，不替代手动安装。
+用 [orbien.sh](https://raw.githubusercontent.com/orbien-org/orbien/refs/heads/main/orbien.sh) 脚本安装或更新服务端、客户端，暂不支持桌面客户端。
 
 ```shell
+curl -fsSL https://raw.githubusercontent.com/orbien-org/orbien/refs/heads/main/orbien.sh -o orbien.sh
+chmod +x orbien.sh
+
 # 安装服务端
 sudo ./orbien.sh server install
 
-# 安装客户端并指向你的服务端
+# 安装客户端（默认连接 127.0.0.1:9527）
+sudo ./orbien.sh client install
+# 或：安装客户端并指定服务端地址
 sudo ./orbien.sh client install --server your-server:9527 --token '<token>'
 
-# 更新已有安装到最新版本
+# 更新已有服务端/客户端至最新版本
 sudo ./orbien.sh server update
 sudo ./orbien.sh client update
 ```

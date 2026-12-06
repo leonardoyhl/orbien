@@ -101,7 +101,7 @@ If you prefer not to use the CLI, try the [Orbien-Desktop](https://github.com/or
 
 ### Quick install (for Linux or macOS)
 
-Use the [orbien.sh](https://raw.githubusercontent.com/orbien-org/orbien/refs/heads/main/orbien.sh) script to install or update server or client.
+Use the [orbien.sh](https://raw.githubusercontent.com/orbien-org/orbien/refs/heads/main/orbien.sh) script to install or update the server or client (the desktop client is not supported).
 
 ```shell
 curl -fsSL https://raw.githubusercontent.com/orbien-org/orbien/refs/heads/main/orbien.sh -o orbien.sh
@@ -110,7 +110,9 @@ chmod +x orbien.sh
 # Install the server
 sudo ./orbien.sh server install
 
-# Install the client and point it at your server
+# Install the client (connects to 127.0.0.1:9527 by default)
+sudo ./orbien.sh client install
+# Or: install the client and point it at your server
 sudo ./orbien.sh client install --server your-server:9527 --token '<token>'
 
 # Update an existing installation to the latest release

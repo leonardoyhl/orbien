@@ -61,22 +61,28 @@ sudo systemctl restart orbien-server
 ```shell
 sudo systemctl status orbien-server
 ```
+
 :::
 
-## Optional helper script
+### Quick install
 
-The manual steps above are the primary way to install Orbien as a systemd service and work in any environment. On Linux (systemd) and macOS (launchd), `orbien.sh` is an optional shortcut: it downloads the matching release asset, verifies the SHA256 digest, installs the binary and config, and registers the service. It does not replace the manual installation.
+Use the [orbien.sh](https://raw.githubusercontent.com/orbien-org/orbien/refs/heads/main/orbien.sh) script to install or update the server or client (the desktop client is not supported).
 
 ```shell
+curl -fsSL https://raw.githubusercontent.com/orbien-org/orbien/refs/heads/main/orbien.sh -o orbien.sh
+chmod +x orbien.sh
+
 # Install the server
 sudo ./orbien.sh server install
 
-# Install the client and point it at your server
+# Install the client (connects to 127.0.0.1:9527 by default)
+sudo ./orbien.sh client install
+# Or: install the client and point it at your server
 sudo ./orbien.sh client install --server your-server:9527 --token '<token>'
 
-# Update to the latest release
+# Update an existing installation to the latest release
 sudo ./orbien.sh server update
 sudo ./orbien.sh client update
 ```
 
-Run `./orbien.sh --help` for all options.
+Run `./orbien.sh --help` for all options (custom install directory, offline package, version pinning, and more).

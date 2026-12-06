@@ -36,3 +36,26 @@ remotePort = 9000
 ```shell
 ./orbien -c orbien.toml
 ```
+
+## Quick install (for Linux or macOS)
+
+Use the [orbien.sh](https://raw.githubusercontent.com/orbien-org/orbien/refs/heads/main/orbien.sh) script to install or update the server or client (the desktop client is not supported).
+
+```shell
+curl -fsSL https://raw.githubusercontent.com/orbien-org/orbien/refs/heads/main/orbien.sh -o orbien.sh
+chmod +x orbien.sh
+
+# Install the server
+sudo ./orbien.sh server install
+
+# Install the client (connects to 127.0.0.1:9527 by default)
+sudo ./orbien.sh client install
+# Or: install the client and point it at your server
+sudo ./orbien.sh client install --server your-server:9527 --token '<token>'
+
+# Update an existing installation to the latest release
+sudo ./orbien.sh server update
+sudo ./orbien.sh client update
+```
+
+Run `./orbien.sh --help` for all options (custom install directory, offline package, version pinning, and more).
