@@ -15,11 +15,17 @@ VERIFY=1
 START=1
 FORCE=0
 FORCE_CONFIG=0
+AUTH_ENABLED="${ORBIEN_AUTH_ENABLED:-0}"
 
 CLIENT_SERVER="${ORBIEN_SERVER_ADDR:-127.0.0.1:9527}"
 CLIENT_TOKEN="${ORBIEN_CLIENT_TOKEN:-}"
 SERVER_LISTEN="${ORBIEN_SERVER_LISTEN:-0.0.0.0:9527}"
 SERVER_TOKEN="${ORBIEN_SERVER_TOKEN:-}"
+
+# A provided token implies authentication.
+if [ -n "$SERVER_TOKEN" ]; then
+  AUTH_ENABLED=1
+fi
 DASHBOARD_ENABLED="${ORBIEN_DASHBOARD_ENABLED:-0}"
 DASHBOARD_ADDR="${ORBIEN_DASHBOARD_ADDR:-}"
 DASHBOARD_PORT="${ORBIEN_DASHBOARD_PORT:-}"
@@ -68,7 +74,8 @@ Client options:
 
 Server options:
   --listen <addr>            Server listen address (default: 0.0.0.0:9527)
-  --token <token>            Client auth token (randomly generated for a new config)
+  --auth                     Enable client authentication (generates a token when none is given)
+  --token <token>            Auth token; implies --auth (a random one is generated with --auth only)
   --dashboard-addr <addr>    Enable the dashboard and set its listen address (default: 127.0.0.1)
   --dashboard-port <port>    Dashboard port (default: 8020)
   --dashboard-user <user>    Dashboard username (default: admin)
@@ -78,6 +85,7 @@ Server options:
 Environment:
   ORBIEN_START_TIMEOUT      Seconds to wait for the service to start (default: 15)
   ORBIEN_LIBC               Linux libc override: gnu or musl
+  ORBIEN_AUTH_ENABLED=1     Enable server authentication (same as --auth)
   ORBIEN_DASHBOARD_ENABLED=1 Enable the server dashboard
   ORBIEN_DRY_RUN=1          Validate the workflow without writing system files
   GITHUB_TOKEN              GitHub API token used when rate limited
@@ -88,6 +96,7 @@ Examples:
   sudo ./orbien.sh client install --server tunnel.example.com:9527 --token '<token>'
   sudo ./orbien.sh client update
   sudo ./orbien.sh server install
+  sudo ./orbien.sh server install --auth --dashboard-port 8020
   sudo ./orbien.sh server update --version 3.10.0
   sudo ./orbien.sh server install --package ./orbien-server_3.10.0_linux_amd64_gnu.tar.gz
 
@@ -179,8 +188,14 @@ parse_args() {
           CLIENT_TOKEN="$2"
         else
           SERVER_TOKEN="$2"
+          AUTH_ENABLED=1
         fi
         shift 2
+        ;;
+      --auth)
+        [ "$ROLE" = server ] || die "--auth is only valid for the server"
+        AUTH_ENABLED=1
+        shift
         ;;
       --listen)
         [ "$#" -ge 2 ] || die "--listen requires a value"
@@ -681,13 +696,15 @@ EOF
 }
 
 write_server_config() {
-  local token password dash_addr dash_port dash_user
+  local token="" password="" dash_addr dash_port dash_user
   if [ -f "$CONFIG_PATH" ] && [ "$FORCE_CONFIG" -ne 1 ]; then
     info "Keeping existing config $CONFIG_PATH"
     return 0
   fi
-  token="$SERVER_TOKEN"
-  [ -n "$token" ] || token="$(random_hex 32)"
+  if [ "$AUTH_ENABLED" -eq 1 ]; then
+    token="$SERVER_TOKEN"
+    [ -n "$token" ] || token="$(random_hex 32)"
+  fi
   if [ "$DASHBOARD_ENABLED" -eq 1 ]; then
     dash_addr="${DASHBOARD_ADDR:-127.0.0.1}"
     dash_port="${DASHBOARD_PORT:-8020}"
@@ -700,7 +717,11 @@ write_server_config() {
     printf '# httpGwPort = 80\n'
     printf '# httpsGwPort = 443\n'
     printf '# rootDomain = "example.com"\n\n'
-    printf 'auth.token = "%s"\n\n' "$(toml_escape "$token")"
+    if [ "$AUTH_ENABLED" -eq 1 ]; then
+      printf 'auth.token = "%s"\n\n' "$(toml_escape "$token")"
+    else
+      printf '# auth.token = "YOUR_TOKEN"\n\n'
+    fi
     if [ "$DASHBOARD_ENABLED" -eq 1 ]; then
       printf '[dashboard]\n'
       printf 'addr = "%s"\n' "$(toml_escape "$dash_addr")"
@@ -723,7 +744,11 @@ write_server_config() {
     rm -f "$CONFIG_PATH.tmp"
   fi
   info "Generated server config $CONFIG_PATH"
-  info "Server auth token: $token"
+  if [ "$AUTH_ENABLED" -eq 1 ]; then
+    info "Server auth token: $token"
+  else
+    info "Authentication disabled (pass --auth or --token to enable)"
+  fi
   if [ "$DASHBOARD_ENABLED" -eq 1 ]; then
     info "Dashboard username: $dash_user"
     info "Dashboard password: $password"
