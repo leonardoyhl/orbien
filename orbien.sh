@@ -710,26 +710,26 @@ write_systemd_service() {
   {
     printf '[Unit]\n'
     printf 'Description=Orbien %s\n' "$LABEL_DESC"
-    printf 'After=network-online.target\n'
-    printf 'Wants=network-online.target\n'
+    printf 'After=network.target syslog.target\n'
+    printf 'Wants=network.target\n'
     printf '\n[Service]\n'
     printf 'Type=simple\n'
-    printf 'User=%s\n' "$SERVICE_USER"
-    printf 'Group=%s\n' "$SERVICE_USER"
-    printf 'WorkingDirectory=%s\n' "$PREFIX"
+    # printf 'User=%s\n' "$SERVICE_USER"
+    # printf 'Group=%s\n' "$SERVICE_USER"
+    # printf 'WorkingDirectory=%s\n' "$PREFIX"
     printf 'ExecStart=%s -c %s\n' "$BIN_PATH" "$CONFIG_PATH"
-    printf 'Restart=on-failure\n'
-    printf 'RestartSec=3\n'
-    printf 'LimitNOFILE=1048576\n'
-    printf 'UMask=0077\n'
-    printf 'NoNewPrivileges=true\n'
-    printf 'PrivateTmp=true\n'
-    printf 'ProtectSystem=full\n'
-    printf 'ProtectHome=true\n'
-    if [ "$ROLE" = server ]; then
-      printf 'AmbientCapabilities=CAP_NET_BIND_SERVICE\n'
-      printf 'CapabilityBoundingSet=CAP_NET_BIND_SERVICE\n'
-    fi
+    # printf 'Restart=on-failure\n'
+    # printf 'RestartSec=3\n'
+    # printf 'LimitNOFILE=1048576\n'
+    # printf 'UMask=0077\n'
+    # printf 'NoNewPrivileges=true\n'
+    # printf 'PrivateTmp=true\n'
+    # printf 'ProtectSystem=full\n'
+    # printf 'ProtectHome=true\n'
+    # if [ "$ROLE" = server ]; then
+    #   printf 'AmbientCapabilities=CAP_NET_BIND_SERVICE\n'
+    #   printf 'CapabilityBoundingSet=CAP_NET_BIND_SERVICE\n'
+    # fi
     printf '\n[Install]\n'
     printf 'WantedBy=multi-user.target\n'
   } > "$SERVICE_FILE.tmp"
