@@ -3,12 +3,11 @@ set -euo pipefail
 
 PROGRAM_NAME="$(basename -- "$0")"
 REPO="${ORBIEN_REPO:-orbien-org/orbien}"
-SERVICE_USER="${ORBIEN_SERVICE_USER:-orbien}"
 
 ROLE=""
 MODE=""
 VERSION="latest"
-PREFIX=""
+DIR=""
 PACKAGE=""
 EXPECTED_SHA256="${ORBIEN_SHA256:-}"
 VERIFY=1
@@ -21,18 +20,16 @@ CLIENT_SERVER="${ORBIEN_SERVER_ADDR:-127.0.0.1:9527}"
 CLIENT_TOKEN="${ORBIEN_CLIENT_TOKEN:-}"
 SERVER_LISTEN="${ORBIEN_SERVER_LISTEN:-0.0.0.0:9527}"
 SERVER_TOKEN="${ORBIEN_SERVER_TOKEN:-}"
-
-# A provided token implies authentication.
-if [ -n "$SERVER_TOKEN" ]; then
-  AUTH_ENABLED=1
-fi
 DASHBOARD_ENABLED="${ORBIEN_DASHBOARD_ENABLED:-0}"
 DASHBOARD_ADDR="${ORBIEN_DASHBOARD_ADDR:-}"
 DASHBOARD_PORT="${ORBIEN_DASHBOARD_PORT:-}"
 DASHBOARD_USER="${ORBIEN_DASHBOARD_USER:-}"
 DASHBOARD_PASSWORD="${ORBIEN_DASHBOARD_PASSWORD:-}"
 
-# Any dashboard setting implies the dashboard is enabled.
+# A provided token or any dashboard setting implies the feature is enabled.
+if [ -n "$SERVER_TOKEN" ]; then
+  AUTH_ENABLED=1
+fi
 if [ -n "$DASHBOARD_ADDR$DASHBOARD_PORT$DASHBOARD_USER$DASHBOARD_PASSWORD" ]; then
   DASHBOARD_ENABLED=1
 fi
@@ -59,7 +56,8 @@ Commands:
 
 Common options:
   --version <version>        Release version (default: latest)
-  --dir <dir>                Install directory (client: /opt/orbien, server: /opt/orbien-server)
+  --dir <dir>                Put the binary and the config in <dir>
+                             (default: /usr/local/bin and /etc/orbien[|server])
   --package <file>           Use a local .tar.gz package instead of downloading
   --sha256 <digest>          Expected SHA256 digest for the package
   --no-verify                Skip SHA256 verification
@@ -70,7 +68,7 @@ Common options:
 
 Client options:
   --server <addr>            Orbien server address (default: 127.0.0.1:9527)
-  --token <token>            Server auth token (omitted from generated config by default)
+  --token <token>            Server auth token (only written when given)
 
 Server options:
   --listen <addr>            Server listen address (default: 0.0.0.0:9527)
@@ -147,7 +145,7 @@ parse_args() {
         ;;
       --dir)
         [ "$#" -ge 2 ] || die "--dir requires a value"
-        PREFIX="$2"
+        DIR="$2"
         shift 2
         ;;
       --package)
@@ -249,13 +247,15 @@ require_root() {
 }
 
 validate_inputs() {
-  case "$PREFIX" in
-    /*) ;;
-    *) die "--dir must be an absolute path" ;;
-  esac
-  case "$PREFIX" in
-    *[!A-Za-z0-9._/-]*) die "--dir may only contain letters, digits, dot, underscore, slash, and hyphen" ;;
-  esac
+  if [ -n "$DIR" ]; then
+    case "$DIR" in
+      /*) ;;
+      *) die "--dir must be an absolute path" ;;
+    esac
+    case "$DIR" in
+      *[!A-Za-z0-9._/-]*) die "--dir may only contain letters, digits, dot, underscore, slash, and hyphen" ;;
+    esac
+  fi
   if [ -n "$DASHBOARD_PORT" ]; then
     case "$DASHBOARD_PORT" in
       *[!0-9]*) die "--dashboard-port must be numeric" ;;
@@ -271,7 +271,7 @@ validate_inputs() {
     ''|*[!0-9]*) die "ORBIEN_START_TIMEOUT must be numeric" ;;
   esac
   if [ "$PLATFORM_OS" = linux ]; then
-    for cmd in curl tar systemctl useradd; do
+    for cmd in curl tar systemctl; do
       command -v "$cmd" >/dev/null 2>&1 || die "Missing required command: $cmd"
     done
   else
@@ -321,7 +321,7 @@ setup_role() {
       CONFIG_NAME="orbien.toml"
       SERVICE_NAME="orbien"
       LABEL="com.orbien.client"
-      DEFAULT_PREFIX="/opt/orbien"
+      DEFAULT_CONFIG_DIR="/etc/orbien"
       LABEL_DESC="client"
       ;;
     server)
@@ -329,17 +329,26 @@ setup_role() {
       CONFIG_NAME="orbien-server.toml"
       SERVICE_NAME="orbien-server"
       LABEL="com.orbien.server"
-      DEFAULT_PREFIX="/opt/orbien-server"
+      DEFAULT_CONFIG_DIR="/etc/orbien-server"
       LABEL_DESC="server"
       ;;
   esac
-  PREFIX="${PREFIX:-$DEFAULT_PREFIX}"
-  BIN_PATH="$PREFIX/$BIN_NAME"
-  CONFIG_PATH="$PREFIX/$CONFIG_NAME"
-  VERSION_FILE="$PREFIX/VERSION"
+  if [ -n "$DIR" ]; then
+    BIN_DIR="$DIR"
+    CONFIG_DIR="$DIR"
+    LOG_DIR="$DIR/logs"
+  else
+    BIN_DIR="/usr/local/bin"
+    CONFIG_DIR="$DEFAULT_CONFIG_DIR"
+    LOG_DIR="/var/log/orbien"
+  fi
+  BIN_PATH="$BIN_DIR/$BIN_NAME"
+  CONFIG_PATH="$CONFIG_DIR/$CONFIG_NAME"
+  VERSION_FILE="$CONFIG_DIR/VERSION"
+  BACKUP_ROOT="$CONFIG_DIR/backups"
   if [ "$PLATFORM_OS" = linux ]; then
     SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-    FILE_GROUP="$SERVICE_USER"
+    FILE_GROUP="root"
   else
     SERVICE_FILE="/Library/LaunchDaemons/${LABEL}.plist"
     FILE_GROUP="wheel"
@@ -604,40 +613,18 @@ current_version() {
   fi
 }
 
-ensure_service_user() {
-  local shell
-  [ "$PLATFORM_OS" = linux ] || return 0
-  if ! getent group "$SERVICE_USER" >/dev/null 2>&1; then
-    groupadd --system "$SERVICE_USER" || die "Failed to create system group $SERVICE_USER"
-    info "Created system group $SERVICE_USER"
-  fi
-  id "$SERVICE_USER" >/dev/null 2>&1 && return 0
-  shell="/usr/sbin/nologin"
-  [ -x "$shell" ] || shell="/sbin/nologin"
-  [ -x "$shell" ] || shell="/bin/false"
-  useradd --system --gid "$SERVICE_USER" --no-create-home --home-dir /var/lib/orbien --shell "$shell" "$SERVICE_USER" || die "Failed to create system user $SERVICE_USER"
-  info "Created system user $SERVICE_USER"
-}
-
 prepare_layout() {
   if [ "${ORBIEN_DRY_RUN:-0}" = 1 ]; then
-    mkdir -p "$PREFIX"
+    mkdir -p "$CONFIG_DIR" "$BIN_DIR"
     return 0
   fi
-  mkdir -p "$PREFIX" "$PREFIX/backups" "$PREFIX/logs"
-  if [ "$PLATFORM_OS" = linux ]; then
-    chown root:"$FILE_GROUP" "$PREFIX"
-    chown root:root "$PREFIX/backups"
-    chown root:"$FILE_GROUP" "$PREFIX/logs"
-    chmod 0755 "$PREFIX"
-    chmod 0700 "$PREFIX/backups"
-    chmod 0750 "$PREFIX/logs"
-  else
-    chown root:wheel "$PREFIX" "$PREFIX/logs"
-    chown root:wheel "$PREFIX/backups"
-    chmod 0755 "$PREFIX" "$PREFIX/logs"
-    chmod 0700 "$PREFIX/backups"
-  fi
+  mkdir -p "$CONFIG_DIR" "$BACKUP_ROOT" "$LOG_DIR" "$BIN_DIR"
+  chown root:"$FILE_GROUP" "$CONFIG_DIR"
+  chown root:root "$BACKUP_ROOT"
+  chown root:"$FILE_GROUP" "$LOG_DIR"
+  chmod 0755 "$CONFIG_DIR"
+  chmod 0700 "$BACKUP_ROOT"
+  chmod 0750 "$LOG_DIR"
 }
 
 install_root_file() {
@@ -770,9 +757,9 @@ write_systemd_service() {
     printf 'Wants=network.target\n'
     printf '\n[Service]\n'
     printf 'Type=simple\n'
-    # printf 'User=%s\n' "$SERVICE_USER"
+    # printf 'User=%s\n' "$SERVICE_USER"        # set ORBIEN_SERVICE_USER and create the user first
     # printf 'Group=%s\n' "$SERVICE_USER"
-    # printf 'WorkingDirectory=%s\n' "$PREFIX"
+    # printf 'WorkingDirectory=%s\n' "$CONFIG_DIR"
     printf 'ExecStart=%s -c %s\n' "$BIN_PATH" "$CONFIG_PATH"
     # printf 'Restart=on-failure\n'
     # printf 'RestartSec=3\n'
@@ -810,12 +797,12 @@ write_launchd_service() {
     printf '  <key>ProgramArguments</key>\n  <array>\n'
     printf '    <string>%s</string>\n    <string>-c</string>\n    <string>%s</string>\n' "$BIN_PATH" "$CONFIG_PATH"
     printf '  </array>\n'
-    printf '  <key>WorkingDirectory</key>\n  <string>%s</string>\n' "$PREFIX"
+    printf '  <key>WorkingDirectory</key>\n  <string>%s</string>\n' "$CONFIG_DIR"
     printf '  <key>RunAtLoad</key>\n  <true/>\n'
     printf '  <key>KeepAlive</key>\n  <true/>\n'
     printf '  <key>ThrottleInterval</key>\n  <integer>3</integer>\n'
-    printf '  <key>StandardOutPath</key>\n  <string>%s/logs/stdout.log</string>\n' "$PREFIX"
-    printf '  <key>StandardErrorPath</key>\n  <string>%s/logs/stderr.log</string>\n' "$PREFIX"
+    printf '  <key>StandardOutPath</key>\n  <string>%s/stdout.log</string>\n' "$LOG_DIR"
+    printf '  <key>StandardErrorPath</key>\n  <string>%s/stderr.log</string>\n' "$LOG_DIR"
     printf '</dict>\n'
     printf '</plist>\n'
   } > "$SERVICE_FILE.tmp"
@@ -890,7 +877,7 @@ service_status_hint() {
     printf '  journalctl -u %s -f\n' "$SERVICE_NAME"
   else
     printf '  launchctl print system/%s\n' "$LABEL"
-    printf '  tail -f %s/logs/stderr.log\n' "$PREFIX"
+    printf '  tail -f %s/stderr.log\n' "$LOG_DIR"
   fi
 }
 
@@ -899,7 +886,7 @@ backup_current() {
     BACKUP_BIN=""
     return 0
   fi
-  BACKUP_DIR="$PREFIX/backups/$(date -u '+%Y%m%dT%H%M%SZ')"
+  BACKUP_DIR="$BACKUP_ROOT/$(date -u '+%Y%m%dT%H%M%SZ')"
   BACKUP_BIN=""
   mkdir -p "$BACKUP_DIR"
   chmod 0700 "$BACKUP_DIR"
@@ -1053,7 +1040,6 @@ perform_install() {
   check_binary_exec "$candidate"
 
   backup_current
-  ensure_service_user
   prepare_layout
   install_binary "$candidate"
   if [ "$ROLE" = client ]; then
@@ -1159,10 +1145,57 @@ self_test() {
     check "accept client|server install|update order" "success" "failure"
   fi
 
-  if ( PREFIX=""; parse_args server install --dir /tmp/orbien-test >/dev/null 2>&1; [ "$PREFIX" = /tmp/orbien-test ] ); then
+  if ( DIR=""; parse_args server install --dir /tmp/orbien-test >/dev/null 2>&1; [ "$DIR" = /tmp/orbien-test ] ); then
     check "accept --dir" "success" "success"
   else
     check "accept --dir" "success" "failure"
+  fi
+
+  if ( ROLE=server; PLATFORM_OS=linux; DIR=""; DASHBOARD_ENABLED=0; setup_role; \
+       [ "$BIN_PATH" = /usr/local/bin/orbien-server ] && [ "$CONFIG_PATH" = /etc/orbien-server/orbien-server.toml ] ); then
+    check "default server dirs" "success" "success"
+  else
+    check "default server dirs" "success" "failure"
+  fi
+
+  if ( ROLE=client; PLATFORM_OS=linux; DIR=""; setup_role; \
+       [ "$BIN_PATH" = /usr/local/bin/orbien ] && [ "$CONFIG_PATH" = /etc/orbien/orbien.toml ] ); then
+    check "default client dirs" "success" "success"
+  else
+    check "default client dirs" "success" "failure"
+  fi
+
+  if ( ROLE=server; PLATFORM_OS=linux; DIR=/opt/x; setup_role; \
+       [ "$BIN_PATH" = /opt/x/orbien-server ] && [ "$CONFIG_PATH" = /opt/x/orbien-server.toml ] ); then
+    check "--dir uses one dir for binary and config" "success" "success"
+  else
+    check "--dir uses one dir for binary and config" "success" "failure"
+  fi
+
+  if ( ROLE=server; AUTH_ENABLED=0; SERVER_TOKEN=; parse_args server install --auth >/dev/null 2>&1; [ "$AUTH_ENABLED" -eq 1 ] ); then
+    check "--auth enables auth" "success" "success"
+  else
+    check "--auth enables auth" "success" "failure"
+  fi
+
+  if ( ROLE=server; AUTH_ENABLED=0; parse_args server install --token secret >/dev/null 2>&1; \
+       [ "$AUTH_ENABLED" -eq 1 ] && [ "$SERVER_TOKEN" = secret ] ); then
+    check "--token enables auth and sets token" "success" "success"
+  else
+    check "--token enables auth and sets token" "success" "failure"
+  fi
+
+  if ( ROLE=server; DASHBOARD_ENABLED=0; parse_args server install --dashboard-port 9000 >/dev/null 2>&1; [ "$DASHBOARD_ENABLED" -eq 1 ] ); then
+    check "dashboard flag enables dashboard" "success" "success"
+  else
+    check "dashboard flag enables dashboard" "success" "failure"
+  fi
+
+  if ( ROLE=server; AUTH_ENABLED=0; DASHBOARD_ENABLED=0; parse_args server install >/dev/null 2>&1; \
+       [ "$AUTH_ENABLED" -eq 0 ] && [ "$DASHBOARD_ENABLED" -eq 0 ] ); then
+    check "auth and dashboard off by default" "success" "success"
+  else
+    check "auth and dashboard off by default" "success" "failure"
   fi
 
   if ( parse_args server install --prefix /tmp/orbien-test ) >/dev/null 2>&1; then
@@ -1187,8 +1220,8 @@ main() {
   if [ "$MODE" = update ] && [ ! -f "$BIN_PATH" ]; then
     info "No existing ${ROLE} installation found; running a fresh install"
   fi
-  if [ -z "${PREFIX:-}" ]; then
-    die "Install directory is not initialized"
+  if [ -z "${BIN_PATH:-}" ] || [ -z "${CONFIG_PATH:-}" ]; then
+    die "Install paths are not initialized"
   fi
   perform_install
 }
