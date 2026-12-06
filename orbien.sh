@@ -371,13 +371,73 @@ fetch_release_json() {
   fi
 }
 
+json_string_field() {
+  # Extract the first JSON string value for a key, tolerating escaped characters.
+  local key="$1"
+  LC_ALL=C sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*"\([^"\\]*\(\\.[^"\\]*\)*\)".*/\1/p' \
+    | head -n 1 \
+    | sed -e 's/\\//g'
+}
+
+find_python() {
+  # ORBIEN_NO_PYTHON=1 forces the pure shell fallback; --self-test uses it.
+  if [ "${ORBIEN_NO_PYTHON:-0}" = 1 ]; then
+    return 1
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    printf 'python3\n'
+  elif command -v python >/dev/null 2>&1; then
+    printf 'python\n'
+  else
+    return 1
+  fi
+}
+
 parse_release_tag() {
-  LC_ALL=C sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1
+  local tag
+  tag="$(json_string_field tag_name)"
+  [ -n "$tag" ] || return 0
+  normalize_version "$tag"
+}
+
+parse_json_asset_field() {
+  # Print a string field from the JSON object that declares the given asset
+  # name. Position based, so it works on the single-line GitHub API payload
+  # without python, jq, or pretty-printed JSON.
+  local asset="$1" key="$2"
+  LC_ALL=C awk -v asset="$asset" -v key="$key" '
+    function string_value(window, key,    p, rest, q) {
+      p = index(window, "\"" key "\":")
+      if (p == 0) return ""
+      rest = substr(window, p + length(key) + 3)
+      sub(/^[[:space:]]*/, "", rest)
+      if (substr(rest, 1, 1) != "\"") return ""
+      rest = substr(rest, 2)
+      q = index(rest, "\"")
+      if (q == 0) return ""
+      return substr(rest, 1, q - 1)
+    }
+    {
+      doc = $0
+      start = index(doc, "\"name\":\"" asset "\"")
+      if (start == 0) start = index(doc, "\"name\": \"" asset "\"")
+      if (start == 0) exit 3
+      rest = substr(doc, start + 1)
+      # Limit the search to this asset object so a later asset cannot leak in.
+      boundary = index(rest, "\"name\":")
+      if (boundary == 0) boundary = length(rest) + 1
+      window = substr(rest, 1, boundary - 1)
+      print string_value(window, key)
+      exit
+    }
+  '
 }
 
 parse_release_asset() {
-  if command -v python >/dev/null 2>&1; then
-    python -c '
+  local py input url digest
+  input="$(cat)"
+  if py="$(find_python)"; then
+    printf '%s\n' "$input" | "$py" -c '
 import json, sys
 target = sys.argv[1]
 try:
@@ -387,31 +447,17 @@ except Exception:
 asset = next((item for item in (data.get("assets") or []) if item.get("name") == target), None)
 if asset is None:
     sys.exit(3)
-print(asset.get("browser_download_url", ""))
-print(str(asset.get("digest", "")).replace("sha256:", "", 1))
+print(asset.get("browser_download_url") or "")
+print(str(asset.get("digest") or "").replace("sha256:", "", 1))
 ' "$1"
     return
   fi
-  LC_ALL=C awk -v target="$1" '
-    index($0, "\"name\": \"" target "\"") || index($0, "\"name\":\"" target "\"") { found = 1; url = ""; digest = "" }
-    found && /"browser_download_url"/ {
-      line = $0
-      sub(/.*"browser_download_url": "/, "", line)
-      sub(/".*/, "", line)
-      url = line
-    }
-    found && /"digest"/ {
-      line = $0
-      sub(/.*"digest": "sha256:/, "", line)
-      sub(/".*/, "", line)
-      digest = line
-    }
-    found && url != "" && digest != "" {
-      print url
-      print digest
-      exit
-    }
-  '
+
+  url="$(printf '%s\n' "$input" | tr -d '\n' | parse_json_asset_field "$1" browser_download_url || true)"
+  [ -n "$url" ] || return 3
+  digest="$(printf '%s\n' "$input" | tr -d '\n' | parse_json_asset_field "$1" digest || true)"
+  printf '%s\n' "$url"
+  printf '%s\n' "${digest#sha256:}"
 }
 
 resolve_latest_tag_from_redirect() {
@@ -481,20 +527,6 @@ resolve_source() {
     ASSET_URL="$(printf '%s\n' "$parsed" | sed -n '1p')"
     ASSET_DIGEST="$(printf '%s\n' "$parsed" | sed -n '2p')"
   fi
-  if [ -z "$ASSET_DIGEST" ] && command -v python >/dev/null 2>&1; then
-    parsed="$(python -c '
-import json, sys
-name = sys.argv[1]
-data = json.load(sys.stdin)
-asset = next((item for item in (data.get("assets") or []) if item.get("name") == name), None)
-if asset is None:
-    sys.exit(3)
-print(asset.get("browser_download_url", ""))
-print(str(asset.get("digest", "")).replace("sha256:", "", 1))
-' "$ASSET_NAME" <<< "$release_json" 2>/dev/null || true)"
-    [ -z "$ASSET_URL" ] && ASSET_URL="$(printf '%s\n' "$parsed" | sed -n '1p')"
-    ASSET_DIGEST="$(printf '%s\n' "$parsed" | sed -n '2p')"
-  fi
   if [ -z "$ASSET_URL" ]; then
     ASSET_URL="https://github.com/${REPO}/releases/download/v${RESOLVED_VERSION}/${ASSET_NAME}"
   fi
@@ -547,10 +579,9 @@ ensure_service_user() {
   local shell
   [ "$PLATFORM_OS" = linux ] || return 0
   if ! getent group "$SERVICE_USER" >/dev/null 2>&1; then
-    echo '1'
     groupadd --system "$SERVICE_USER" || die "Failed to create system group $SERVICE_USER"
+    info "Created system group $SERVICE_USER"
   fi
-  echo '2'
   id "$SERVICE_USER" >/dev/null 2>&1 && return 0
   shell="/usr/sbin/nologin"
   [ -x "$shell" ] || shell="/sbin/nologin"
@@ -777,7 +808,6 @@ service_restart() {
   if [ "$PLATFORM_OS" = linux ]; then
     command -v systemctl >/dev/null 2>&1 || return 1
     systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || true
-    systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || true
     systemctl restart "$SERVICE_NAME" || return 1
     wait_systemd_active
   else
@@ -967,8 +997,8 @@ perform_install() {
   check_binary_exec "$candidate"
 
   backup_current
-  prepare_layout
   ensure_service_user
+  prepare_layout
   install_binary "$candidate"
   if [ "$ROLE" = client ]; then
     write_client_config
@@ -1053,6 +1083,13 @@ self_test() {
     printf 'd91ae558c3000bd18eb1c15c85ddc1772e5fb4cff2cc123cada19cb0f09a1ad5\n'
   )"
   check "parse release asset" "$expected_asset" "$(printf '%s\n' "$release_fixture" | parse_release_asset orbien-server_3.10.0_linux_amd64_gnu.tar.gz)"
+  check "parse release asset (no python)" "$expected_asset" \
+    "$(printf '%s\n' "$release_fixture" | (ORBIEN_NO_PYTHON=1; parse_release_asset orbien-server_3.10.0_linux_amd64_gnu.tar.gz))"
+  if printf '{"assets":[]}' | parse_release_asset orbien-server_3.10.0_linux_amd64_gnu.tar.gz >/dev/null 2>&1; then
+    check "reject missing release asset" "failure" "success"
+  else
+    check "reject missing release asset" "failure" "failure"
+  fi
 
   if ( parse_args server client ) >/dev/null 2>&1; then
     check "reject reversed argument order" "failure" "success"
