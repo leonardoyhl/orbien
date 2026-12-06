@@ -660,9 +660,11 @@ write_client_config() {
   {
     printf 'server = "%s"\n\n' "$(toml_escape "$CLIENT_SERVER")"
     if [ -n "$CLIENT_TOKEN" ]; then
-      printf 'auth.token = "%s"\n\n' "$(toml_escape "$CLIENT_TOKEN")"
+      printf '[auth]\n'
+      printf 'token = "%s"\n\n' "$(toml_escape "$CLIENT_TOKEN")"
     else
-      printf '# auth.token = "..."\n\n'
+      printf '# [auth]\n'
+      printf '# token = "YOUR_TOKEN"\n\n'
     fi
     cat <<'EOF'
 # [[tunnels]]
@@ -705,9 +707,11 @@ write_server_config() {
     printf '# httpsGwPort = 443\n'
     printf '# rootDomain = "example.com"\n\n'
     if [ "$AUTH_ENABLED" -eq 1 ]; then
-      printf 'auth.token = "%s"\n\n' "$(toml_escape "$token")"
+      printf '[auth]\n'
+      printf 'token = "%s"\n\n' "$(toml_escape "$token")"
     else
-      printf '# auth.token = "YOUR_TOKEN"\n\n'
+      printf '# [auth]\n'
+      printf '# token = "YOUR_TOKEN"\n\n'
     fi
     if [ "$DASHBOARD_ENABLED" -eq 1 ]; then
       printf '[dashboard]\n'
@@ -1197,6 +1201,49 @@ self_test() {
   else
     check "auth and dashboard off by default" "success" "failure"
   fi
+
+  local config_probe probe_dir
+  probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/orbien-selftest.XXXXXX")"
+  config_probe="$(
+    ROLE=server
+    PLATFORM_OS=linux
+    ORBIEN_DRY_RUN=1
+    DIR="$probe_dir"
+    setup_role
+    AUTH_ENABLED=1
+    SERVER_TOKEN=selftest-token
+    DASHBOARD_ENABLED=0
+    SERVER_LISTEN="0.0.0.0:9527"
+    write_server_config >/dev/null 2>&1
+    cat "$CONFIG_PATH"
+  )"
+  if printf '%s\n' "$config_probe" | grep -q '^\[auth\]$' && printf '%s\n' "$config_probe" | grep -q '^token = "selftest-token"$'; then
+    check "server config uses [auth] table" "success" "success"
+  else
+    check "server config uses [auth] table" "success" "failure"
+  fi
+  if printf '%s\n' "$config_probe" | grep -q 'auth\.token'; then
+    check "server config has no dotted auth.token" "failure" "success"
+  else
+    check "server config has no dotted auth.token" "failure" "failure"
+  fi
+
+  config_probe="$(
+    ROLE=client
+    PLATFORM_OS=linux
+    ORBIEN_DRY_RUN=1
+    DIR="$probe_dir"
+    setup_role
+    CLIENT_TOKEN=selftest-token
+    write_client_config >/dev/null 2>&1
+    cat "$CONFIG_PATH"
+  )"
+  if printf '%s\n' "$config_probe" | grep -q '^\[auth\]$' && printf '%s\n' "$config_probe" | grep -q '^token = "selftest-token"$'; then
+    check "client config uses [auth] table" "success" "success"
+  else
+    check "client config uses [auth] table" "success" "failure"
+  fi
+  rm -rf "$probe_dir"
 
   if ( parse_args server install --prefix /tmp/orbien-test ) >/dev/null 2>&1; then
     check "reject --prefix" "failure" "success"
