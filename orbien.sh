@@ -322,6 +322,7 @@ setup_role() {
       SERVICE_NAME="orbien"
       LABEL="com.orbien.client"
       DEFAULT_CONFIG_DIR="/etc/orbien"
+      DEFAULT_LOG_DIR="/var/log/orbien"
       LABEL_DESC="client"
       ;;
     server)
@@ -330,6 +331,7 @@ setup_role() {
       SERVICE_NAME="orbien-server"
       LABEL="com.orbien.server"
       DEFAULT_CONFIG_DIR="/etc/orbien-server"
+      DEFAULT_LOG_DIR="/var/log/orbien-server"
       LABEL_DESC="server"
       ;;
   esac
@@ -340,7 +342,7 @@ setup_role() {
   else
     BIN_DIR="/usr/local/bin"
     CONFIG_DIR="$DEFAULT_CONFIG_DIR"
-    LOG_DIR="/var/log/orbien"
+    LOG_DIR="$DEFAULT_LOG_DIR"
   fi
   BIN_PATH="$BIN_DIR/$BIN_NAME"
   CONFIG_PATH="$CONFIG_DIR/$CONFIG_NAME"
